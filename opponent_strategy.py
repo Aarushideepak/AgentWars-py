@@ -115,7 +115,7 @@ def _cell_status(board: BoardState, cell: Coord) -> tuple[CellStatus, str]:
     if cell == board.pos:
         return "blocked", "our_current_position"
     if board.placed is not None and cell == board.placed.pos:
-        return "uncertain", "placed_bomb_movement_rule_not_exposed"
+        return "blocked", "active_placed_bomb"
 
     currently_visible = board.in_vision(*cell)
     previously_seen = cell in board.visited_vision

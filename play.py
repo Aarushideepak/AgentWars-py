@@ -33,10 +33,10 @@ from client import (
     EndInfo,
     StartInfo,
     TurnState,
-    move,
     run_agent,
 )
-from movement import MovementMemory, choose_move, update_movement_memory
+from movement import MovementMemory
+from strategy_coordinator import choose_action
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -65,13 +65,7 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     """Called each turn. Return `move(direction)` or `place_bomb(countdown)`."""
-    memory = match_state.setdefault("movement_memory", MovementMemory())
-    update_movement_memory(state.board, memory)
-    direction = choose_move(state.board)
-    if direction is None:
-        raise RuntimeError("on_turn called without any legal normal move")
-
-    return move(direction)
+    return choose_action(state, match_state)
 
 
 def on_match_end(

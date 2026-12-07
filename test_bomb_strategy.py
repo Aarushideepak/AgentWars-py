@@ -55,13 +55,13 @@ class AssessBombPlacementTests(unittest.TestCase):
         self.assertEqual(assessment.recommendation, "unsafe")
         self.assertEqual(assessment.reason, "another_bomb_already_active")
 
-    def test_visible_opponent_inside_blast_is_reported_without_prediction(self) -> None:
+    def test_visible_opponent_inside_blast_is_not_assumed_trapped(self) -> None:
         assessment = assess_bomb_placement(make_state(opp=(4, 5)))
 
         self.assertTrue(assessment.opponent_visible)
         self.assertTrue(assessment.opponent_visible_inside_blast)
-        self.assertEqual(assessment.recommendation, "uncertain")
-        self.assertIn("future_position_unknown", assessment.reason)
+        self.assertEqual(assessment.opponent_trapped_countdowns, ())
+        self.assertEqual(assessment.recommendation, "safe_to_consider")
 
     def test_escape_route_unavailable(self) -> None:
         blocked_ring = {
@@ -86,14 +86,40 @@ class AssessBombPlacementTests(unittest.TestCase):
         self.assertEqual(assessment.escape_status, "uncertain")
         self.assertEqual(assessment.recommendation, "uncertain")
 
-    def test_known_route_is_not_certified_with_undocumented_timing(self) -> None:
+    def test_known_route_uses_official_countdown_and_movement_order(self) -> None:
         assessment = assess_bomb_placement(make_state())
 
         self.assertTrue(assessment.known_escape_route_exists)
-        self.assertFalse(assessment.countdown_timing_sufficiently_understood)
-        self.assertEqual(assessment.recommendation, "uncertain")
-        self.assertEqual(assessment.reason, "countdown_timing_undocumented")
+        self.assertTrue(assessment.countdown_timing_sufficiently_understood)
+        self.assertEqual(assessment.escape_path_distance, 2)
+        self.assertEqual(assessment.safe_countdowns, BOMB_COUNTDOWNS)
+        self.assertEqual(assessment.recommended_countdown, 2)
+        self.assertEqual(assessment.recommendation, "safe_to_consider")
+        self.assertEqual(assessment.reason, "known_escape_before_blast")
         self.assertEqual(len(assessment.blast_area), 9)
+        paths = dict(assessment.countdown_paths)
+        for countdown in assessment.safe_countdowns:
+            path = paths[countdown]
+            self.assertEqual(len(path), countdown + 1)
+            self.assertEqual(len(set(path)), len(path))
+            self.assertNotIn(path[-1], assessment.blast_area)
+
+    def test_opponent_is_only_considered_trapped_when_all_exit_routes_are_blocked(self) -> None:
+        obstacles = {
+            (row, col)
+            for row in range(2, 7)
+            for col in range(2, 7)
+            if max(abs(row - 4), abs(col - 4)) == 2 and (row, col) != (4, 6)
+        }
+        obstacles.update({(5, 4), (3, 5), (5, 5)})
+
+        assessment = assess_bomb_placement(
+            make_state(pos=(4, 4), opp=(4, 3), obstacles=obstacles)
+        )
+
+        self.assertEqual(assessment.escape_path, ((4, 4), (4, 5), (4, 6)))
+        self.assertIn(2, assessment.safe_countdowns)
+        self.assertIn(2, assessment.opponent_trapped_countdowns)
 
 
 if __name__ == "__main__":

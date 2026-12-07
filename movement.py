@@ -243,7 +243,11 @@ def _root_moves(board: BoardState) -> list[tuple[Direction, Coord]]:
     ]
 
 
-def evaluate_moves(board: BoardState) -> list[MoveEvaluation]:
+def evaluate_moves(
+    board: BoardState,
+    *,
+    opponent_risk_cells: set[Coord] | frozenset[Coord] | None = None,
+) -> list[MoveEvaluation]:
     opponent_distances = _opponent_distances(board)
     explosion_turn = _bomb_explosion_turn(board)
     evaluations = []
@@ -288,8 +292,12 @@ def evaluate_moves(board: BoardState) -> list[MoveEvaluation]:
             bomb_active=bomb_active,
         )
         collision_risk = (
-            destination in opponent_distances
-            and opponent_distances[destination] == 1
+            destination in opponent_risk_cells
+            if opponent_risk_cells is not None
+            else (
+                destination in opponent_distances
+                and opponent_distances[destination] == 1
+            )
         )
         evaluations.append(
             MoveEvaluation(
@@ -349,7 +357,8 @@ def _after_move(
     )
     opponent_distance = opponent_distances.get(destination)
     risk = int(
-        opponent_distance is not None
+        step > 0
+        and opponent_distance is not None
         and opponent_distance <= step + 1
     )
     return _SearchState(
@@ -491,6 +500,7 @@ def choose_move(
     *,
     horizon: int = 4,
     beam_width: int = 32,
+    opponent_risk_cells: set[Coord] | frozenset[Coord] | None = None,
 ) -> Direction | None:
     """Choose a legal, deterministic move using bounded trail-aware lookahead."""
     roots = _root_moves(board)
@@ -498,7 +508,13 @@ def choose_move(
         return None
 
     opponent_distances = _opponent_distances(board)
-    evaluations = {item.destination: item for item in evaluate_moves(board)}
+    evaluations = {
+        item.destination: item
+        for item in evaluate_moves(
+            board,
+            opponent_risk_cells=opponent_risk_cells,
+        )
+    }
     scored = []
     for direction, destination in roots:
         evaluation = evaluations[destination]

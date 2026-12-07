@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from client import BoardState
+from client import BoardState, PlacedBomb
 from opponent_strategy import assess_opponent
 
 
@@ -17,6 +17,7 @@ def make_state(
     pickup: bool = False,
     obstacles: set[tuple[int, int]] | None = None,
     trails: set[tuple[int, int]] | None = None,
+    placed: PlacedBomb | None = None,
 ) -> SimpleNamespace:
     board = BoardState(
         pos=pos,
@@ -24,6 +25,7 @@ def make_state(
         opp_last_seen=last_seen,
         obstacles=obstacles or set(),
         trails=trails or set(),
+        placed=placed,
     )
     board.mark_vision(pos)
     return SimpleNamespace(board=board, pos=pos, pickup=pickup)
@@ -86,6 +88,21 @@ class AssessOpponentTests(unittest.TestCase):
         self.assertEqual(candidates["N"].status, "uncertain")
         self.assertEqual(candidates["N"].reason, "outside_current_vision")
         self.assertIsNone(assessment.known_clear_path_distance)
+
+    def test_active_bomb_square_is_blocked_for_opponent_candidates(self) -> None:
+        state = make_state(
+            pos=(5, 5),
+            opp=(3, 3),
+            last_seen=(3, 3),
+            placed=PlacedBomb(pos=(3, 4), pt=2, cd=3),
+        )
+
+        assessment = assess_opponent(state)
+        east = next(c for c in assessment.candidate_moves if c.direction == "E")
+
+        self.assertEqual(east.destination, (3, 4))
+        self.assertEqual(east.status, "blocked")
+        self.assertEqual(east.reason, "active_placed_bomb")
 
 
 if __name__ == "__main__":

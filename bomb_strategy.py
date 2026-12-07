@@ -14,7 +14,7 @@ Recommendation = Literal["safe_to_consider", "unsafe", "uncertain"]
 
 @dataclass(frozen=True, slots=True)
 class BombPlacementAssessment:
-    """Facts and conservative recommendation; this type does not choose an action."""
+    """Assess owner escape safety and tactical opportunity; does not choose an action."""
 
     has_bomb: bool
     another_bomb_active: bool
@@ -26,19 +26,20 @@ class BombPlacementAssessment:
     escape_route_uncertain: bool
     escape_status: EscapeStatus
     escape_path_distance: int | None
+    escape_path: tuple[Coord, ...] | None
     countdown_values: tuple[int, ...]
     countdown_timing_sufficiently_understood: bool
+    safe_countdowns: tuple[int, ...]
+    countdown_paths: tuple[tuple[int, tuple[Coord, ...]], ...]
+    recommended_countdown: int | None
+    opponent_trapped_countdowns: tuple[int, ...]
+    opponent_possible_positions_by_turn: tuple[frozenset[Coord], ...]
     recommendation: Recommendation
     reason: str
 
 
 def assess_bomb_placement(state: TurnState) -> BombPlacementAssessment:
-    """Assess documented placement facts without placing a bomb or choosing movement.
-
-    The available documentation does not define exactly when the fuse is
-    decremented relative to a turn's action. Therefore no route can currently
-    be certified as safe before detonation.
-    """
+    """Assess placement safety using the documented post-movement countdown."""
     board = state.board
     position = state.pos
     has_bomb = bool(state.has_bomb)
@@ -50,17 +51,46 @@ def assess_bomb_placement(state: TurnState) -> BombPlacementAssessment:
 
     if position != board.pos:
         escape_status: EscapeStatus = "uncertain"
-        path_distance = None
+        escape_path = None
     else:
-        path_distance = _known_escape_distance(board, position, blast)
-        if path_distance is not None:
+        escape_path = _known_escape_path(board, position, blast)
+        if escape_path is not None:
             escape_status = "known"
         elif _possible_escape_uses_unknown(board, position, blast):
             escape_status = "uncertain"
         else:
             escape_status = "unavailable"
 
-    timing_understood = False
+    path_distance = len(escape_path) - 1 if escape_path is not None else None
+    # Rules PDF page 6: countdown turns each allow movement before the blast.
+    countdown_paths = tuple(
+        (countdown, path)
+        for countdown in BOMB_COUNTDOWNS
+        if position == board.pos
+        and (
+            path := _known_escape_path_for_countdown(
+                board,
+                position,
+                blast,
+                countdown,
+            )
+        )
+        is not None
+    )
+    safe_countdowns = tuple(countdown for countdown, _ in countdown_paths)
+    if opponent_inside and opponent is not None:
+        opponent_possible_positions_by_turn, opponent_trapped_countdowns = (
+            _opponent_projection(
+                board,
+                opponent,
+                position,
+                blast,
+            )
+        )
+    else:
+        opponent_possible_positions_by_turn = ()
+        opponent_trapped_countdowns = ()
+
     if not has_bomb:
         recommendation: Recommendation = "unsafe"
         reason = "no_bomb_available"
@@ -70,16 +100,17 @@ def assess_bomb_placement(state: TurnState) -> BombPlacementAssessment:
     elif escape_status == "unavailable":
         recommendation = "unsafe"
         reason = "no_escape_route"
+    elif not safe_countdowns and escape_status == "known":
+        recommendation = "unsafe"
+        reason = "escape_route_too_long_for_countdown"
     else:
-        # Even a currently known geometric route is not certified safe when
-        # the fuse/action ordering is undocumented. Unknown paths stay uncertain.
+        # "safe_to_consider" certifies only our route, not a guaranteed hit.
         recommendation = "uncertain"
         if escape_status == "uncertain":
             reason = "escape_route_depends_on_unknown_cells"
-        elif opponent_inside:
-            reason = "opponent_currently_in_blast_area_but_future_position_unknown"
         else:
-            reason = "countdown_timing_undocumented"
+            recommendation = "safe_to_consider"
+            reason = "known_escape_before_blast"
 
     return BombPlacementAssessment(
         has_bomb=has_bomb,
@@ -92,8 +123,14 @@ def assess_bomb_placement(state: TurnState) -> BombPlacementAssessment:
         escape_route_uncertain=escape_status == "uncertain",
         escape_status=escape_status,
         escape_path_distance=path_distance,
+        escape_path=tuple(escape_path) if escape_path is not None else None,
         countdown_values=tuple(BOMB_COUNTDOWNS),
-        countdown_timing_sufficiently_understood=timing_understood,
+        countdown_timing_sufficiently_understood=True,
+        safe_countdowns=safe_countdowns,
+        countdown_paths=countdown_paths,
+        recommended_countdown=min(safe_countdowns) if safe_countdowns else None,
+        opponent_trapped_countdowns=opponent_trapped_countdowns,
+        opponent_possible_positions_by_turn=opponent_possible_positions_by_turn,
         recommendation=recommendation,
         reason=reason,
     )
@@ -125,25 +162,134 @@ def _known_clear(board: BoardState, cell: Coord, origin: Coord) -> bool:
     return cell != origin
 
 
-def _known_escape_distance(
+def _known_escape_path(
     board: BoardState, origin: Coord, blast: frozenset[Coord]
-) -> int | None:
+) -> list[Coord] | None:
     """Shortest currently known-clear route from the bomb tile beyond its blast."""
-    distances = {origin: 0}
+    previous: dict[Coord, Coord | None] = {origin: None}
     queue: deque[Coord] = deque([origin])
     while queue:
         current = queue.popleft()
         for direction in DIRECTIONS:
             dr, dc = DIR_DELTAS[direction]
             nxt = (current[0] + dr, current[1] + dc)
-            if nxt in distances or not _known_clear(board, nxt, origin):
+            if nxt in previous or not _known_clear(board, nxt, origin):
                 continue
-            next_distance = distances[current] + 1
             if nxt not in blast:
-                return next_distance
-            distances[nxt] = next_distance
+                previous[nxt] = current
+                return _reconstruct(previous, nxt)
+            previous[nxt] = current
             queue.append(nxt)
     return None
+
+
+def _known_escape_path_for_countdown(
+    board: BoardState,
+    origin: Coord,
+    blast: frozenset[Coord],
+    countdown: int,
+) -> tuple[Coord, ...] | None:
+    """Find a known-clear, non-repeating route with one move per countdown turn."""
+    states: list[tuple[Coord, tuple[Coord, ...], frozenset[Coord]]] = [
+        (origin, (origin,), frozenset({origin}))
+    ]
+    for step in range(1, countdown + 1):
+        next_states: list[tuple[Coord, tuple[Coord, ...], frozenset[Coord]]] = []
+        seen: set[tuple[Coord, frozenset[Coord]]] = set()
+        for current, path, visited in states:
+            for direction in DIRECTIONS:
+                dr, dc = DIR_DELTAS[direction]
+                destination = (current[0] + dr, current[1] + dc)
+                if destination in visited or not _known_clear(board, destination, origin):
+                    continue
+                if current not in blast and destination in blast:
+                    continue
+                if step == countdown and destination in blast:
+                    continue
+                next_visited = visited | frozenset({destination})
+                key = (destination, next_visited)
+                if key in seen:
+                    continue
+                seen.add(key)
+                next_states.append(
+                    (destination, path + (destination,), next_visited)
+                )
+        if not next_states:
+            return None
+        states = next_states
+    return states[0][1] if states else None
+
+
+def _reconstruct(
+    previous: dict[Coord, Coord | None], destination: Coord
+) -> list[Coord]:
+    path: list[Coord] = []
+    cursor: Coord | None = destination
+    while cursor is not None:
+        path.append(cursor)
+        cursor = previous[cursor]
+    path.reverse()
+    return path
+
+
+def _opponent_projection(
+    board: BoardState,
+    start: Coord,
+    bomb_position: Coord,
+    blast: frozenset[Coord],
+    max_countdown: int = max(BOMB_COUNTDOWNS),
+) -> tuple[tuple[frozenset[Coord], ...], tuple[int, ...]]:
+    """Project possible opponent destinations without assuming unknown cells blocked."""
+    states: set[tuple[Coord, frozenset[Coord]]] = {
+        (start, frozenset({start}))
+    }
+    positions_by_turn: list[frozenset[Coord]] = []
+    escape_step: int | None = None
+    no_moves_step: int | None = None
+    for step in range(1, max_countdown + 1):
+        next_states: set[tuple[Coord, frozenset[Coord]]] = set()
+        destinations: set[Coord] = set()
+        for position, path_cells in states:
+            for direction in DIRECTIONS:
+                dr, dc = DIR_DELTAS[direction]
+                destination = (position[0] + dr, position[1] + dc)
+                if not board.in_bounds(*destination):
+                    continue
+                if destination in board.obstacles or destination == bomb_position:
+                    continue
+                if destination in path_cells:
+                    continue
+                if (
+                    destination in board.trails
+                    and board.in_vision(*destination)
+                ):
+                    continue
+                destinations.add(destination)
+                if destination not in blast:
+                    escape_step = step
+                    continue
+                next_states.add(
+                    (destination, path_cells | frozenset({destination}))
+                )
+        if not destinations:
+            no_moves_step = step
+            break
+        positions_by_turn.append(frozenset(destinations))
+        if escape_step is not None:
+            break
+        if not next_states:
+            no_moves_step = step + 1
+            break
+        states = next_states
+
+    trapped_countdowns = tuple(
+        countdown
+        for countdown in BOMB_COUNTDOWNS
+        if countdown <= len(positions_by_turn)
+        and (escape_step is None or escape_step > countdown)
+        and (no_moves_step is None or no_moves_step > countdown)
+    )
+    return tuple(positions_by_turn), trapped_countdowns
 
 
 def _possible_escape_uses_unknown(

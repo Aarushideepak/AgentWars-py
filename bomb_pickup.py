@@ -31,9 +31,13 @@ class PickupAssessment:
     reason: str
 
 
-def choose_bomb_pickup_move(state: TurnState) -> Direction | None:
+def choose_bomb_pickup_move(
+    state: TurnState,
+    *,
+    assessment: PickupAssessment | None = None,
+) -> Direction | None:
     """Return a validated pickup move, or ``None`` when it is uncertain/unsafe."""
-    return assess_bomb_pickup(state).direction
+    return (assessment or assess_bomb_pickup(state)).direction
 
 
 def assess_bomb_pickup(state: TurnState) -> PickupAssessment:
