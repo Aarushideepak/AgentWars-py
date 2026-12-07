@@ -20,13 +20,12 @@ Available Actions (returned by `on_turn`):
     - Requires `state.has_bomb` to be `True` (otherwise the server rejects it).
     - Consumes your turn: you stay in place and do not leave a new trail.
     - When the countdown reaches `0`, it detonates in a 3x3 blast centered on
-      the bomb's tile, destroying trails and obstacles and eliminating any agent
-      caught inside (hitting both agents results in a draw).
+      the bomb's tile, clearing trails but not obstacles and eliminating any
+      agent caught inside (hitting both agents results in a draw).
 """
 
 from __future__ import annotations
 
-import random
 from typing import Any
 
 from client import (
@@ -35,9 +34,9 @@ from client import (
     StartInfo,
     TurnState,
     move,
-    place_bomb,
     run_agent,
 )
+from movement import MovementMemory, choose_move, update_movement_memory
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -56,7 +55,7 @@ def setup_match(
     return {
         "match_id": start.match_id,
         "you": start.you,
-        "rng": random.Random(),
+        "movement_memory": MovementMemory(),
     }
 
 
@@ -66,18 +65,13 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     """Called each turn. Return `move(direction)` or `place_bomb(countdown)`."""
-    legal = state.board.legal_moves()
-    if not legal:
-        return move("N")
+    memory = match_state.setdefault("movement_memory", MovementMemory())
+    update_movement_memory(state.board, memory)
+    direction = choose_move(state.board)
+    if direction is None:
+        raise RuntimeError("on_turn called without any legal normal move")
 
-    """ Example bomb usage:
-    if state.has_bomb:
-        return place_bomb(3)
-    """
-    _ = place_bomb
-
-    chosen = match_state["rng"].choice(legal)
-    return move(chosen)  # type: ignore[arg-type]
+    return move(direction)
 
 
 def on_match_end(
